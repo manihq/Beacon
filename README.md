@@ -1,7 +1,7 @@
 # Beacon
 
-[![Build](https://github.com/ManiRamesh18/Beacon/actions/workflows/build.yml/badge.svg)](https://github.com/ManiRamesh18/Beacon/actions/workflows/build.yml)
-[![JitPack](https://jitpack.io/v/ManiRamesh18/Beacon.svg)](https://jitpack.io/#ManiRamesh18/Beacon)
+[![Build](https://github.com/manihq/Beacon/actions/workflows/build.yml/badge.svg)](https://github.com/manihq/Beacon/actions/workflows/build.yml)
+[![JitPack](https://jitpack.io/v/manihq/Beacon.svg)](https://jitpack.io/#manihq/Beacon)
 ![minSdk](https://img.shields.io/badge/minSdk-21-blue)
 
 A small analytics SDK for Android. You track events; Beacon stores them on disk, batches them and uploads them in the background, even if the app is offline or gets killed.
@@ -31,7 +31,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("com.github.ManiRamesh18.Beacon:beacon:1.0.0")
+    implementation("com.github.manihq.Beacon:beacon:1.0.0")
 }
 ```
 

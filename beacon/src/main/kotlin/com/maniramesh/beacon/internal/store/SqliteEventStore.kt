@@ -99,6 +99,12 @@ internal class SqliteEventStore(
         }
     }
 
+    override suspend fun clear() {
+        withContext(io) {
+            helper.writableDatabase.delete(TABLE, null, null)
+        }
+    }
+
     private companion object {
         const val DB_NAME = "beacon_events.db"
         const val DB_VERSION = 1

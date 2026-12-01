@@ -15,6 +15,8 @@ Beacon.track("checkout_started", mapOf("items" to 3, "total" to 1499.0))
 - **Offline storage**: events are written to SQLite first, so nothing is lost when there's no network or the process dies
 - **Background upload**: WorkManager sends batches when the device is online, with exponential backoff
 - **Bring your own backend**: POST to any URL, or plug in your own uploader
+- **Super properties**: attach properties like a plan or experiment group to every event
+- **Opt-out**: one call stops tracking and deletes anything not yet sent
 - **Small footprint**: no Retrofit, OkHttp, Room or Gson. It only needs WorkManager, Lifecycle and coroutines.
 
 ## Setup
@@ -58,9 +60,23 @@ class App : Application() {
 Beacon.track("song_played", mapOf("id" to song.id, "duration" to 214, "shuffle" to true))
 
 Beacon.identify(user.id)  // attached to every event from now on
-Beacon.reset()            // on logout: clears the user, new anonymous id
+Beacon.register(mapOf("plan" to "pro"))  // super properties, sent with every event
+Beacon.unregister("plan")
+Beacon.reset()            // on logout: clears the user and super properties, new anonymous id
 Beacon.flush()            // send now, without waiting for a full batch
 ```
+
+A property passed to `track()` wins over a super property with the same name. Super properties are kept in memory, so register them again on each launch (in `Application.onCreate`, after `initialize`).
+
+### Privacy
+
+```kotlin
+Beacon.optOut()      // stop tracking and delete queued events; remembered across launches
+Beacon.optIn()       // resume
+Beacon.isOptedOut()
+```
+
+`reset()` doesn't change the opt-out choice.
 
 Every method is non-blocking and safe to call from any thread. It works from Java too (`Beacon.track("x")`).
 
@@ -75,13 +91,17 @@ track() ──► validate ──► serialise ──► SQLite queue
                                           │
                               upload oldest N events
                        ┌──────────────────┼──────────────────┐
-                    2xx: delete      408/429/5xx: keep    other 4xx: drop
-                                       and back off       (bad batch)
+                    2xx: delete     401/403/408/429/5xx:   other 4xx: split
+                                    keep and back off    batch, drop only
+                                                         the bad events
 ```
 
 - **Ordering.** Writes go through a single-threaded dispatcher and are read back in insertion order.
 - **No double sends.** Uploads are serialised with a mutex and run as *unique* work, so a manual flush and a scheduled one can't send the same batch twice. Each event has a UUID the server can use to drop duplicates if a response is lost.
-- **Poison batches.** A batch the server refuses with a 4xx is dropped instead of retried forever, so one bad event can't block the queue.
+- **Poison events.** When the server refuses a batch with a 4xx, Beacon splits it in half and resends each half until it finds the event(s) being refused. Only those are dropped, so one bad event can't block the queue or take the good events in its batch down with it.
+- **Auth errors keep events.** 401 and 403 are retried rather than dropped: a wrong or expired API key is a config problem, and the events go out once it's fixed.
+- **Snapshots.** Properties are serialised when you call `track()`, so changing a list or map you passed in afterwards doesn't change the event.
+- **Limits.** Events are ignored (with a warning in Logcat) if the name is blank or over 128 characters, there are more than 100 properties, or the serialised event is over 32 KB. `NaN` and infinite numbers are sent as `null`.
 - **Bounded storage.** Once `maxQueueSize` is reached, the oldest events are dropped.
 - **When it flushes:** when a full batch is queued, every `flushInterval` while the app is in the foreground, when the app goes to the background, and on the next launch for anything left over.
 
@@ -130,6 +150,8 @@ BeaconConfig.Builder()
 ```
 
 ## Configuration
+
+`build()` throws `IllegalArgumentException` for an invalid setting, including an endpoint that isn't an `http(s)` URL.
 
 | Option | Default | |
 |---|---|---|

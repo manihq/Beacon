@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -84,5 +85,14 @@ private fun DemoScreen() {
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { Beacon.reset() }) {
             Text("Reset (log out)")
         }
+
+        var optedOut by rememberSaveable { mutableStateOf(Beacon.isOptedOut()) }
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                if (optedOut) Beacon.optIn() else Beacon.optOut()
+                optedOut = Beacon.isOptedOut()
+            },
+        ) { Text(if (optedOut) "Opt back in" else "Opt out (deletes queued events)") }
     }
 }

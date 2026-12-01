@@ -15,4 +15,7 @@ internal interface EventStore {
 
     /** Drops the oldest events so that at most [maxSize] remain. */
     suspend fun trimTo(maxSize: Int)
+
+    /** Removes every event. */
+    suspend fun clear()
 }

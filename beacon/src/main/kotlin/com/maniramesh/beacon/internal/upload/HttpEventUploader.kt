@@ -71,11 +71,17 @@ internal class HttpEventUploader(
 
 /**
  * 2xx is success. 408 and 429 mean "try again later", as do 5xx errors.
+ *
+ * 401 and 403 are retried too: they mean the API key is wrong, expired or
+ * revoked, which is a problem with the app's configuration rather than with
+ * the events. Dropping on them would silently wipe the queue until the key is
+ * fixed; keeping them means they go out once it is (bounded by `maxQueueSize`).
+ *
  * Any other 4xx means the batch itself is bad, and retrying won't help.
  */
 internal fun classifyResponse(code: Int): UploadResult = when (code) {
     in 200..299 -> UploadResult.Success
-    408, 429 -> UploadResult.Retry
+    401, 403, 408, 429 -> UploadResult.Retry
     in 400..499 -> UploadResult.Rejected("HTTP $code")
     else -> UploadResult.Retry
 }

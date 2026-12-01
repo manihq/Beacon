@@ -8,10 +8,12 @@ import com.maniramesh.beacon.internal.Logger
 import com.maniramesh.beacon.internal.store.EventStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
+import java.util.concurrent.Executor
 
 class EventPipelineTest {
 
@@ -20,15 +22,22 @@ class EventPipelineTest {
     private var scheduled = 0
 
     // Unconfined runs enqueue() synchronously, which keeps the tests deterministic.
-    private fun pipeline(batchSize: Int = 3, maxQueueSize: Int = 100) = EventPipeline(
+    private fun pipeline(
+        batchSize: Int = 3,
+        maxQueueSize: Int = 100,
+        maxEventBytes: Int = EventPipeline.MAX_EVENT_BYTES,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
+        serializer: EventSerializer = EventSerializer { event -> event.name },
+    ) = EventPipeline(
         store = store,
         uploader = uploader,
         scheduler = { scheduled++ },
-        serializer = { event -> event.name },
+        serializer = serializer,
         batchSize = batchSize,
         maxQueueSize = maxQueueSize,
-        scope = CoroutineScope(Dispatchers.Unconfined),
+        scope = scope,
         logger = SilentLogger,
+        maxEventBytes = maxEventBytes,
     )
 
     @Test
@@ -69,7 +78,7 @@ class EventPipelineTest {
     }
 
     @Test
-    fun `drops a rejected batch and carries on`() = runBlocking {
+    fun `splits a rejected batch and still delivers the good events`() = runBlocking {
         val pipeline = pipeline(batchSize = 2)
         listOf("a", "b", "c").forEach { pipeline.enqueue(event(it)) }
         uploader.results += UploadResult.Rejected("HTTP 400")
@@ -77,7 +86,78 @@ class EventPipelineTest {
         val result = pipeline.uploadPending()
 
         assertEquals(UploadResult.Success, result)
-        assertEquals(listOf(listOf("a", "b"), listOf("c")), uploader.sentBatches)
+        assertEquals(listOf(listOf("a", "b"), listOf("a"), listOf("b"), listOf("c")), uploader.sentBatches)
+        assertEquals(listOf("a", "b", "c"), uploader.delivered)
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `drops only the event the server keeps rejecting`() = runBlocking {
+        val pipeline = pipeline(batchSize = 8)
+        val names = listOf("a", "b", "c", "d", "e", "f", "g", "h")
+        names.forEach { pipeline.enqueue(event(it)) }
+        uploader.rejectIf = { batch -> "f" in batch }
+
+        val result = pipeline.uploadPending()
+
+        assertEquals(UploadResult.Success, result)
+        assertEquals(names - "f", uploader.delivered)
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `a retry while splitting keeps the undelivered events`() = runBlocking {
+        val pipeline = pipeline(batchSize = 4)
+        listOf("a", "b", "c", "d").forEach { pipeline.enqueue(event(it)) }
+        // Whole batch rejected, first half accepted, second half hits a 503.
+        uploader.results += listOf(UploadResult.Rejected("HTTP 400"), UploadResult.Success, UploadResult.Retry)
+
+        val result = pipeline.uploadPending()
+
+        assertEquals(UploadResult.Retry, result)
+        assertEquals(listOf("a", "b"), uploader.delivered)
+        assertEquals(listOf("c", "d"), store.peek(10).map { it.json })
+    }
+
+    @Test
+    fun `serialises on the calling thread so later changes don't leak in`() {
+        val pending = mutableListOf<Runnable>()
+        val deferred = CoroutineScope(Executor { pending += it }.asCoroutineDispatcher())
+        val pipeline = pipeline(scope = deferred, serializer = { event -> event.properties["tags"].toString() })
+        val tags = mutableListOf("one")
+
+        pipeline.enqueue(event("a", mapOf("tags" to tags)))
+        tags += "two" // the caller keeps using its list after track()
+        pending.forEach { it.run() }
+
+        assertEquals(listOf("[one]"), runBlocking { store.peek(10).map { it.json } })
+    }
+
+    @Test
+    fun `ignores events over the size limit`() = runBlocking {
+        val pipeline = pipeline(maxEventBytes = 4)
+        pipeline.enqueue(event("tiny"))
+        pipeline.enqueue(event("too-big"))
+
+        assertEquals(listOf("tiny"), store.peek(10).map { it.json })
+    }
+
+    @Test
+    fun `an event that can't be serialised doesn't break the queue`() = runBlocking {
+        val pipeline = pipeline(serializer = { event -> if (event.name == "bad") error("boom") else event.name })
+        pipeline.enqueue(event("bad"))
+        pipeline.enqueue(event("good"))
+
+        assertEquals(listOf("good"), store.peek(10).map { it.json })
+    }
+
+    @Test
+    fun `clear empties the queue`() = runBlocking {
+        val pipeline = pipeline()
+        listOf("a", "b").forEach { pipeline.enqueue(event(it)) }
+
+        pipeline.clear()
+
         assertEquals(0, store.count())
     }
 
@@ -112,10 +192,10 @@ class EventPipelineTest {
 
     private var nextTimestamp = 0L
 
-    private fun event(name: String) = Event(
+    private fun event(name: String, properties: Map<String, Any?> = emptyMap()) = Event(
         id = "id-$name",
         name = name,
-        properties = emptyMap(),
+        properties = properties,
         timestamp = nextTimestamp++,
         anonymousId = "anon",
         userId = null,
@@ -140,17 +220,27 @@ private class InMemoryStore : EventStore {
     override suspend fun trimTo(maxSize: Int) {
         while (events.size > maxSize) events.removeAt(0)
     }
+
+    override suspend fun clear() {
+        events.clear()
+    }
 }
 
 private class ScriptedUploader : EventUploader {
     val results = ArrayDeque<UploadResult>()
     val sentBatches = mutableListOf<List<String>>()
+    val delivered = mutableListOf<String>()
     var failWith: Exception? = null
+    var rejectIf: (List<String>) -> Boolean = { false }
 
     override suspend fun upload(events: List<QueuedEvent>): UploadResult {
         failWith?.let { throw it }
-        sentBatches += events.map { it.json }
-        return results.removeFirstOrNull() ?: UploadResult.Success
+        val batch = events.map { it.json }
+        sentBatches += batch
+        val result = results.removeFirstOrNull()
+            ?: if (rejectIf(batch)) UploadResult.Rejected("HTTP 400") else UploadResult.Success
+        if (result == UploadResult.Success) delivered += batch
+        return result
     }
 }
 

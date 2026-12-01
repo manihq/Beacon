@@ -1,5 +1,8 @@
 package com.maniramesh.beacon
 
+import java.net.MalformedURLException
+import java.net.URL
+
 /**
  * Settings for [Beacon]. Create one with [Builder]:
  *
@@ -60,6 +63,7 @@ public class BeaconConfig private constructor(builder: Builder) {
 
         public fun build(): BeaconConfig {
             require(endpoint != null || uploader != null) { "Set an endpoint or a custom uploader" }
+            if (uploader == null) endpoint?.let { checkEndpoint(it) }
             require(batchSize in 1..MAX_BATCH_SIZE) { "batchSize must be in 1..$MAX_BATCH_SIZE, was $batchSize" }
             require(maxQueueSize >= batchSize) { "maxQueueSize ($maxQueueSize) must be at least batchSize ($batchSize)" }
             require(flushIntervalMillis >= MIN_FLUSH_INTERVAL_MS) {
@@ -77,5 +81,19 @@ public class BeaconConfig private constructor(builder: Builder) {
         const val DEFAULT_FLUSH_INTERVAL_MS = 30_000L
         const val MIN_FLUSH_INTERVAL_MS = 1_000L
         const val DEFAULT_MAX_QUEUE_SIZE = 1_000
+
+        // Fail at build() with a clear message rather than with a MalformedURLException
+        // from initialize() or a ClassCastException on the first upload.
+        fun checkEndpoint(endpoint: String) {
+            val url = try {
+                URL(endpoint)
+            } catch (e: MalformedURLException) {
+                throw IllegalArgumentException("endpoint is not a valid URL: $endpoint", e)
+            }
+            require(url.protocol == "https" || url.protocol == "http") {
+                "endpoint must be an http or https URL, was $endpoint"
+            }
+            require(!url.host.isNullOrEmpty()) { "endpoint has no host: $endpoint" }
+        }
     }
 }

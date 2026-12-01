@@ -46,6 +46,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    // The real org.json; android.jar only has stubs that throw in JVM tests.
+    testImplementation(libs.org.json)
 }
 
 publishing {

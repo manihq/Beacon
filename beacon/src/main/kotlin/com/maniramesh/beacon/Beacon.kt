@@ -57,7 +57,46 @@ public object Beacon {
         requireRuntime()?.identify(userId)
     }
 
-    /** Clears the user and generates a new anonymous id. Call on logout. */
+    /**
+     * Adds properties that are sent with every event from now on, e.g. a plan or
+     * an experiment group. A property passed to [track] with the same name wins.
+     *
+     * Super properties live in memory only: register them again on each launch.
+     */
+    @JvmStatic
+    public fun register(properties: Map<String, Any?>) {
+        requireRuntime()?.register(properties)
+    }
+
+    /** Stops sending the super property [name]. */
+    @JvmStatic
+    public fun unregister(name: String) {
+        requireRuntime()?.unregister(name)
+    }
+
+    /**
+     * Stops all tracking and deletes any events not yet uploaded. The choice is
+     * saved, so it holds across launches until [optIn] is called.
+     */
+    @JvmStatic
+    public fun optOut() {
+        requireRuntime()?.setOptedOut(true)
+    }
+
+    /** Resumes tracking after [optOut]. */
+    @JvmStatic
+    public fun optIn() {
+        requireRuntime()?.setOptedOut(false)
+    }
+
+    /** Whether the user has opted out with [optOut]. */
+    @JvmStatic
+    public fun isOptedOut(): Boolean = requireRuntime()?.isOptedOut ?: false
+
+    /**
+     * Clears the user and super properties and generates a new anonymous id.
+     * Call on logout. Doesn't change the opt-out choice.
+     */
     @JvmStatic
     public fun reset() {
         requireRuntime()?.reset()

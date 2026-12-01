@@ -31,5 +31,8 @@ class SampleApp : Application() {
                 .logLevel(BeaconConfig.LogLevel.Debug)
                 .build(),
         )
+
+        // Sent with every event. Super properties are in-memory, so set them on each launch.
+        Beacon.register(mapOf("app_flavor" to "sample"))
     }
 }

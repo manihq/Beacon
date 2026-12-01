@@ -21,8 +21,15 @@ class ResponseClassificationTest {
     }
 
     @Test
+    fun `auth errors are retried so a bad key doesn't wipe the queue`() {
+        listOf(401, 403).forEach { code ->
+            assertEquals("HTTP $code", UploadResult.Retry, classifyResponse(code))
+        }
+    }
+
+    @Test
     fun `other client errors reject the batch`() {
-        listOf(400, 401, 413, 422).forEach { code ->
+        listOf(400, 404, 413, 422).forEach { code ->
             assertTrue("HTTP $code", classifyResponse(code) is UploadResult.Rejected)
         }
     }

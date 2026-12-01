@@ -35,8 +35,21 @@ internal class BeaconRuntime(
 
     private var flushTimer: Job? = null
 
+    // Copy-on-write: track() reads it without locking, writers swap in a new map.
+    @Volatile
+    private var superProperties: Map<String, Any?> = emptyMap()
+    private val superPropertiesLock = Any()
+
+    val isOptedOut: Boolean get() = identity.optedOut
+
     fun track(name: String, properties: Map<String, Any?>) {
-        EventValidator.validate(name, properties)?.let { problem ->
+        if (identity.optedOut) {
+            logger.debug("Opted out; ignoring '$name'")
+            return
+        }
+        // Event properties win over super properties with the same name.
+        val merged = superProperties.let { if (it.isEmpty()) properties.toMap() else it + properties }
+        EventValidator.validate(name, merged)?.let { problem ->
             logger.warn("Ignoring event '$name': $problem")
             return
         }
@@ -44,7 +57,7 @@ internal class BeaconRuntime(
             Event(
                 id = UUID.randomUUID().toString(),
                 name = name.trim(),
-                properties = properties.toMap(),
+                properties = merged,
                 timestamp = clock(),
                 anonymousId = identity.anonymousId,
                 userId = identity.userId,
@@ -56,12 +69,33 @@ internal class BeaconRuntime(
         identity.userId = userId
     }
 
+    fun register(properties: Map<String, Any?>) {
+        synchronized(superPropertiesLock) { superProperties = superProperties + properties }
+    }
+
+    fun unregister(name: String) {
+        synchronized(superPropertiesLock) { superProperties = superProperties - name }
+    }
+
     fun reset() {
         identity.reset()
+        synchronized(superPropertiesLock) { superProperties = emptyMap() }
+    }
+
+    fun setOptedOut(optedOut: Boolean) {
+        if (identity.optedOut == optedOut) return
+        identity.optedOut = optedOut
+        if (optedOut) {
+            // Don't send anything tracked before the user said no.
+            pipeline.clear()
+            logger.debug("Opted out of tracking")
+        } else {
+            logger.debug("Opted back in to tracking")
+        }
     }
 
     fun flush() {
-        pipeline.requestFlush()
+        if (!identity.optedOut) pipeline.requestFlush()
     }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -69,7 +103,7 @@ internal class BeaconRuntime(
         flushTimer = scope.launch {
             while (isActive) {
                 delay(config.flushIntervalMillis)
-                pipeline.requestFlush()
+                flush()
             }
         }
     }
@@ -77,7 +111,7 @@ internal class BeaconRuntime(
     override fun onStop(owner: LifecycleOwner) {
         flushTimer?.cancel()
         flushTimer = null
-        if (config.flushOnBackground) pipeline.requestFlush()
+        if (config.flushOnBackground) flush()
     }
 
     companion object {
@@ -107,14 +141,20 @@ internal class BeaconRuntime(
                 logger = logger,
             )
 
-            val runtime = BeaconRuntime(pipeline, IdentityStore(appContext), config, scope, logger)
+            val identity = IdentityStore(appContext)
+            val runtime = BeaconRuntime(pipeline, identity, config, scope, logger)
 
             // Lifecycle observers must be added on the main thread.
             scope.launch(Dispatchers.Main) {
                 ProcessLifecycleOwner.get().lifecycle.addObserver(runtime)
             }
-            // Pick up anything left over from a previous run.
-            pipeline.requestFlush()
+            if (identity.optedOut) {
+                // In case the process died before an earlier optOut() finished clearing.
+                pipeline.clear()
+            } else {
+                // Pick up anything left over from a previous run.
+                pipeline.requestFlush()
+            }
             return runtime
         }
     }

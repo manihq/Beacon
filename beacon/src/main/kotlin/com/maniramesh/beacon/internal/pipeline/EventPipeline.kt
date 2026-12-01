@@ -40,13 +40,29 @@ internal class EventPipeline(
     private val maxQueueSize: Int,
     private val scope: CoroutineScope,
     private val logger: Logger,
+    private val maxEventBytes: Int = MAX_EVENT_BYTES,
 ) {
     private val uploadLock = Mutex()
 
     fun enqueue(event: Event) {
+        // Serialise on the caller's thread so the stored event is a snapshot:
+        // if the caller mutates a list or map after track() returns, the change
+        // can't leak into the event or race with a background read.
+        val json = try {
+            serializer.serialize(event)
+        } catch (e: Exception) {
+            logger.error("Couldn't serialise event '${event.name}'", e)
+            return
+        }
+        val size = json.toByteArray(Charsets.UTF_8).size
+        if (size > maxEventBytes) {
+            logger.warn("Ignoring event '${event.name}': $size bytes is over the $maxEventBytes byte limit")
+            return
+        }
+
         scope.launch {
             try {
-                store.insert(QueuedEvent(event.id, serializer.serialize(event), event.timestamp))
+                store.insert(QueuedEvent(event.id, json, event.timestamp))
                 store.trimTo(maxQueueSize)
                 logger.debug("Queued '${event.name}'")
                 if (store.count() >= batchSize) scheduler.scheduleUpload()
@@ -65,6 +81,20 @@ internal class EventPipeline(
         }
     }
 
+    /** Deletes every queued event, e.g. when the user opts out. Runs after any pending writes. */
+    fun clear() {
+        scope.launch {
+            try {
+                store.clear()
+                logger.debug("Cleared the event queue")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.error("Couldn't clear the event queue", e)
+            }
+        }
+    }
+
     /**
      * Uploads everything in the queue, batch by batch. Stops at the first
      * batch that should be retried later.
@@ -74,28 +104,56 @@ internal class EventPipeline(
     private suspend fun drain(): UploadResult {
         var batch = store.peek(batchSize)
         while (batch.isNotEmpty()) {
-            val result = try {
-                uploader.upload(batch)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warn("Upload failed: ${e.message}")
-                UploadResult.Retry
-            }
-
-            when (result) {
-                UploadResult.Success -> {
-                    store.delete(batch.map { it.id })
-                    logger.debug("Uploaded ${batch.size} events")
-                }
-                is UploadResult.Rejected -> {
-                    store.delete(batch.map { it.id })
-                    logger.warn("Dropped ${batch.size} events: ${result.reason}")
-                }
-                UploadResult.Retry -> return result
-            }
+            if (send(batch) == UploadResult.Retry) return UploadResult.Retry
             batch = store.peek(batchSize)
         }
         return UploadResult.Success
+    }
+
+    /**
+     * Uploads [batch]. When the server rejects it, the batch is split in half
+     * and each half is sent again, so one malformed event only costs itself
+     * and not the up to `batchSize - 1` good events sent alongside it. Only a
+     * single rejected event is dropped.
+     *
+     * Returns [UploadResult.Retry] if any part needs retrying; parts already
+     * accepted (or dropped) have been removed from the store by then.
+     */
+    private suspend fun send(batch: List<QueuedEvent>): UploadResult {
+        return when (val result = attempt(batch)) {
+            UploadResult.Success -> {
+                store.delete(batch.map { it.id })
+                logger.debug("Uploaded ${batch.size} events")
+                result
+            }
+            UploadResult.Retry -> result
+            is UploadResult.Rejected -> {
+                if (batch.size == 1) {
+                    store.delete(listOf(batch[0].id))
+                    logger.warn("Dropped event ${batch[0].id}: ${result.reason}")
+                    result
+                } else {
+                    logger.debug("Batch of ${batch.size} rejected (${result.reason}); splitting it to find the bad events")
+                    val middle = batch.size / 2
+                    if (send(batch.subList(0, middle)) == UploadResult.Retry) return UploadResult.Retry
+                    if (send(batch.subList(middle, batch.size)) == UploadResult.Retry) return UploadResult.Retry
+                    UploadResult.Success
+                }
+            }
+        }
+    }
+
+    private suspend fun attempt(batch: List<QueuedEvent>): UploadResult = try {
+        uploader.upload(batch)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn("Upload failed: ${e.message}")
+        UploadResult.Retry
+    }
+
+    internal companion object {
+        /** Bigger events are almost always a mistake (a whole response body as a property, say). */
+        const val MAX_EVENT_BYTES = 32 * 1024
     }
 }

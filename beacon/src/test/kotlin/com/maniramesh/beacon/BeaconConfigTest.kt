@@ -31,4 +31,20 @@ class BeaconConfigTest {
     fun `queue must hold at least one batch`() {
         BeaconConfig.Builder("https://example.com").batchSize(50).maxQueueSize(10).build()
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects an endpoint that isn't a URL`() {
+        BeaconConfig.Builder("collect.example.com/batch").build()
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects a non-http endpoint`() {
+        BeaconConfig.Builder("ftp://example.com/batch").build()
+    }
+
+    @Test
+    fun `accepts http and https endpoints`() {
+        BeaconConfig.Builder("https://example.com/batch").build()
+        BeaconConfig.Builder("http://10.0.2.2:8080/batch").build()
+    }
 }

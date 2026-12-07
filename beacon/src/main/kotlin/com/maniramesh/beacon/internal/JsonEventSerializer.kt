@@ -12,11 +12,18 @@ internal class JsonEventSerializer : EventSerializer {
         put("timestamp", event.timestamp)
         put("anonymousId", event.anonymousId)
         event.userId?.let { put("userId", it) }
-        put("properties", toJson(event.properties))
+        put("properties", toJson(event.properties, depth = 0))
     }.toString()
 
-    /** Maps Kotlin values onto JSON. Unknown types fall back to their `toString()`. */
-    private fun toJson(value: Any?): Any = when (value) {
+    /**
+     * Maps Kotlin values onto JSON. Unknown types fall back to their `toString()`.
+     *
+     * [depth] counts the containers (maps, lists, arrays) around [value]. Past
+     * [MAX_DEPTH] the event is refused: deeper nesting is almost always a
+     * mistake, and a list or map that contains itself would otherwise recurse
+     * until the thread runs out of stack and crash the app.
+     */
+    private fun toJson(value: Any?, depth: Int): Any = when (value) {
         null -> JSONObject.NULL
         is String, is Boolean, is Int, is Long -> value
         is Byte -> value.toInt()
@@ -28,14 +35,32 @@ internal class JsonEventSerializer : EventSerializer {
         is Char -> value.toString()
         is Enum<*> -> value.name
         is Map<*, *> -> JSONObject().apply {
-            value.forEach { (key, nested) -> put(key.toString(), toJson(nested)) }
+            checkDepth(depth)
+            value.forEach { (key, nested) -> put(key.toString(), toJson(nested, depth + 1)) }
         }
-        is Iterable<*> -> JSONArray().apply { value.forEach { put(toJson(it)) } }
-        is Array<*> -> JSONArray().apply { value.forEach { put(toJson(it)) } }
+        is Iterable<*> -> JSONArray().apply {
+            checkDepth(depth)
+            value.forEach { put(toJson(it, depth + 1)) }
+        }
+        is Array<*> -> JSONArray().apply {
+            checkDepth(depth)
+            value.forEach { put(toJson(it, depth + 1)) }
+        }
         is IntArray -> JSONArray().apply { value.forEach { put(it) } }
         is LongArray -> JSONArray().apply { value.forEach { put(it) } }
-        is DoubleArray -> JSONArray().apply { value.forEach { put(toJson(it)) } }
+        is DoubleArray -> JSONArray().apply { value.forEach { put(toJson(it, depth + 1)) } }
         is BooleanArray -> JSONArray().apply { value.forEach { put(it) } }
         else -> value.toString()
+    }
+
+    private fun checkDepth(depth: Int) {
+        // depth 0 is the properties map itself, so this allows MAX_DEPTH levels inside it.
+        require(depth <= MAX_DEPTH) {
+            "properties are nested more than $MAX_DEPTH levels deep (or a list or map contains itself)"
+        }
+    }
+
+    internal companion object {
+        const val MAX_DEPTH = 10
     }
 }

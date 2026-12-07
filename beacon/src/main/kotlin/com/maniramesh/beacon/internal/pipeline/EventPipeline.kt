@@ -48,10 +48,16 @@ internal class EventPipeline(
         // Serialise on the caller's thread so the stored event is a snapshot:
         // if the caller mutates a list or map after track() returns, the change
         // can't leak into the event or race with a background read.
+        // track() runs on the app's own threads, so nothing thrown here may escape:
+        // an analytics call must never crash the app. StackOverflowError is an Error,
+        // not an Exception, so it's caught explicitly as a last line of defence.
         val json = try {
             serializer.serialize(event)
         } catch (e: Exception) {
             logger.error("Couldn't serialise event '${event.name}'", e)
+            return
+        } catch (e: StackOverflowError) {
+            logger.error("Couldn't serialise event '${event.name}': properties are nested too deeply", e)
             return
         }
         val size = json.toByteArray(Charsets.UTF_8).size

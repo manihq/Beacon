@@ -101,7 +101,7 @@ track() ──► validate ──► serialise ──► SQLite queue
 - **Poison events.** When the server refuses a batch with a 4xx, Beacon splits it in half and resends each half until it finds the event(s) being refused. Only those are dropped, so one bad event can't block the queue or take the good events in its batch down with it.
 - **Auth errors keep events.** 401 and 403 are retried rather than dropped: a wrong or expired API key is a config problem, and the events go out once it's fixed.
 - **Snapshots.** Properties are serialised when you call `track()`, so changing a list or map you passed in afterwards doesn't change the event.
-- **Limits.** Events are ignored (with a warning in Logcat) if the name is blank or over 128 characters, there are more than 100 properties, or the serialised event is over 32 KB. `NaN` and infinite numbers are sent as `null`.
+- **Limits.** Events are ignored (with a warning in Logcat) if the name is blank or over 128 characters, there are more than 100 properties, properties are nested more than 10 levels deep (maps, lists and arrays inside each other, including a list or map that contains itself), or the serialised event is over 32 KB. `NaN` and infinite numbers are sent as `null`.
 - **Bounded storage.** Once `maxQueueSize` is reached, the oldest events are dropped.
 - **When it flushes:** when a full batch is queued, every `flushInterval` while the app is in the foreground, when the app goes to the background, and on the next launch for anything left over.
 

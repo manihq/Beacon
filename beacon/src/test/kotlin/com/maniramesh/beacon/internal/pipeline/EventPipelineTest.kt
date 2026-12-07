@@ -152,6 +152,15 @@ class EventPipelineTest {
     }
 
     @Test
+    fun `a stack overflow while serialising doesn't escape to the caller`() = runBlocking {
+        val pipeline = pipeline(serializer = { event -> if (event.name == "bad") throw StackOverflowError() else event.name })
+        pipeline.enqueue(event("bad"))
+        pipeline.enqueue(event("good"))
+
+        assertEquals(listOf("good"), store.peek(10).map { it.json })
+    }
+
+    @Test
     fun `clear empties the queue`() = runBlocking {
         val pipeline = pipeline()
         listOf("a", "b").forEach { pipeline.enqueue(event(it)) }

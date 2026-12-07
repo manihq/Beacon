@@ -1,5 +1,6 @@
 package com.maniramesh.beacon.internal
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,6 +66,42 @@ class JsonEventSerializerTest {
         assertEquals(2, props.getJSONArray("ints").getInt(1))
         assertEquals("High", props.getString("level"))
         assertEquals("c", props.getString("char"))
+    }
+
+    @Test
+    fun `nesting up to the limit is kept`() {
+        val props = JSONObject(serializer.serialize(event(mapOf("deep" to nested(JsonEventSerializer.MAX_DEPTH)))))
+            .getJSONObject("properties")
+
+        var current: Any = props.getJSONArray("deep")
+        repeat(JsonEventSerializer.MAX_DEPTH - 1) { current = (current as JSONArray).getJSONArray(0) }
+        assertEquals("leaf", (current as JSONArray).getString(0))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `nesting past the limit is refused`() {
+        serializer.serialize(event(mapOf("deep" to nested(JsonEventSerializer.MAX_DEPTH + 1))))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `a list that contains itself is refused instead of overflowing the stack`() {
+        val loop = mutableListOf<Any>()
+        loop.add(loop)
+        serializer.serialize(event(mapOf("loop" to loop)))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `a map that contains itself is refused instead of overflowing the stack`() {
+        val loop = mutableMapOf<String, Any>()
+        loop["self"] = loop
+        serializer.serialize(event(mapOf("loop" to loop)))
+    }
+
+    /** [levels] lists inside each other, with "leaf" in the innermost. */
+    private fun nested(levels: Int): Any {
+        var value: Any = "leaf"
+        repeat(levels) { value = listOf(value) }
+        return value
     }
 
     private enum class Level { High }

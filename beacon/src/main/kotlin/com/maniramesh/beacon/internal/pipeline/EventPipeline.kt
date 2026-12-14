@@ -41,6 +41,7 @@ internal class EventPipeline(
     private val scope: CoroutineScope,
     private val logger: Logger,
     private val maxEventBytes: Int = MAX_EVENT_BYTES,
+    private val isEnabled: () -> Boolean = { true },
 ) {
     private val uploadLock = Mutex()
 
@@ -67,6 +68,14 @@ internal class EventPipeline(
         }
 
         scope.launch {
+            // Checked again here, on the write thread: track() checks the opt-out
+            // flag before serialising, so an optOut() on another thread can land in
+            // between. Without this the event would be stored after optOut()'s
+            // clear() had already run, and uploaded despite the user saying no.
+            if (!isEnabled()) {
+                logger.debug("Opted out; not storing '${event.name}'")
+                return@launch
+            }
             try {
                 store.insert(QueuedEvent(event.id, json, event.timestamp))
                 store.trimTo(maxQueueSize)
@@ -83,7 +92,14 @@ internal class EventPipeline(
     /** Schedules an upload if anything is waiting. */
     fun requestFlush() {
         scope.launch {
-            if (store.count() > 0) scheduler.scheduleUpload()
+            try {
+                if (store.count() > 0) scheduler.scheduleUpload()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A broken database or a WorkManager that isn't initialised must not crash the app.
+                logger.error("Couldn't schedule an upload", e)
+            }
         }
     }
 

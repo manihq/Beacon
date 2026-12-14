@@ -97,6 +97,40 @@ class JsonEventSerializerTest {
         serializer.serialize(event(mapOf("loop" to loop)))
     }
 
+    @Test
+    fun `every primitive array becomes a JSON array`() {
+        val props = JSONObject(
+            serializer.serialize(
+                event(
+                    mapOf(
+                        "shorts" to shortArrayOf(1, 2),
+                        "bytes" to byteArrayOf(3),
+                        "floats" to floatArrayOf(1.5f, Float.NaN),
+                        "chars" to charArrayOf('a', 'b'),
+                    ),
+                ),
+            ),
+        ).getJSONObject("properties")
+
+        assertEquals(2, props.getJSONArray("shorts").getInt(1))
+        assertEquals(3, props.getJSONArray("bytes").getInt(0))
+        assertEquals(1.5, props.getJSONArray("floats").getDouble(0), 0.0)
+        assertTrue(props.getJSONArray("floats").isNull(1))
+        assertEquals("b", props.getJSONArray("chars").getString(1))
+    }
+
+    @Test
+    fun `dates are sent as ISO-8601 in UTC`() {
+        val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
+            .apply { timeInMillis = 1_732_800_000_123L }
+        val props = JSONObject(
+            serializer.serialize(event(mapOf("date" to java.util.Date(1_732_800_000_123L), "calendar" to calendar))),
+        ).getJSONObject("properties")
+
+        assertEquals("2024-11-28T13:20:00.123Z", props.getString("date"))
+        assertEquals("2024-11-28T13:20:00.123Z", props.getString("calendar"))
+    }
+
     /** [levels] lists inside each other, with "leaf" in the innermost. */
     private fun nested(levels: Int): Any {
         var value: Any = "leaf"

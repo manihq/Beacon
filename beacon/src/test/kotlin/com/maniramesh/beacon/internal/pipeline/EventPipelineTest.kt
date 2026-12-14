@@ -28,6 +28,7 @@ class EventPipelineTest {
         maxEventBytes: Int = EventPipeline.MAX_EVENT_BYTES,
         scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
         serializer: EventSerializer = EventSerializer { event -> event.name },
+        isEnabled: () -> Boolean = { true },
     ) = EventPipeline(
         store = store,
         uploader = uploader,
@@ -38,6 +39,7 @@ class EventPipelineTest {
         scope = scope,
         logger = SilentLogger,
         maxEventBytes = maxEventBytes,
+        isEnabled = isEnabled,
     )
 
     @Test
@@ -197,6 +199,47 @@ class EventPipelineTest {
         pipeline.enqueue(event("a"))
         pipeline.requestFlush()
         assertEquals(1, scheduled)
+    }
+
+    @Test
+    fun `an event tracked just before opting out is not stored`() = runBlocking {
+        // track() on one thread passed its opt-out check, then optOut() on another
+        // thread set the flag and queued clear() before track() queued its write.
+        val pending = mutableListOf<Runnable>()
+        val deferred = CoroutineScope(Executor { pending += it }.asCoroutineDispatcher())
+        var optedOut = false
+        val pipeline = pipeline(scope = deferred, isEnabled = { !optedOut })
+
+        optedOut = true
+        pipeline.clear()
+        pipeline.enqueue(event("a"))
+        pending.toList().forEach { it.run() }
+
+        assertEquals(0, store.count())
+    }
+
+    @Test
+    fun `a failing store doesn't escape from requestFlush`() {
+        val broken = object : EventStore by store {
+            override suspend fun count(): Int = throw IllegalStateException("database is locked")
+        }
+        var uncaught: Throwable? = null
+        val handler = kotlinx.coroutines.CoroutineExceptionHandler { _, e -> uncaught = e }
+        val pipeline = EventPipeline(
+            store = broken,
+            uploader = uploader,
+            scheduler = { scheduled++ },
+            serializer = { it.name },
+            batchSize = 3,
+            maxQueueSize = 100,
+            scope = CoroutineScope(Dispatchers.Unconfined + handler),
+            logger = SilentLogger,
+        )
+
+        pipeline.requestFlush()
+
+        assertEquals(null, uncaught)
+        assertEquals(0, scheduled)
     }
 
     private var nextTimestamp = 0L

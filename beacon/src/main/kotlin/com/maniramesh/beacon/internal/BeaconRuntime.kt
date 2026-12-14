@@ -9,6 +9,7 @@ import com.maniramesh.beacon.internal.pipeline.EventPipeline
 import com.maniramesh.beacon.internal.store.SqliteEventStore
 import com.maniramesh.beacon.internal.upload.HttpEventUploader
 import com.maniramesh.beacon.internal.upload.WorkManagerUploadScheduler
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,16 +48,17 @@ internal class BeaconRuntime(
             logger.debug("Opted out; ignoring '$name'")
             return
         }
+        val trimmedName = name.trim()
         // Event properties win over super properties with the same name.
         val merged = superProperties.let { if (it.isEmpty()) properties.toMap() else it + properties }
-        EventValidator.validate(name, merged)?.let { problem ->
+        EventValidator.validate(trimmedName, merged)?.let { problem ->
             logger.warn("Ignoring event '$name': $problem")
             return
         }
         pipeline.enqueue(
             Event(
                 id = UUID.randomUUID().toString(),
-                name = name.trim(),
+                name = trimmedName,
                 properties = merged,
                 timestamp = clock(),
                 anonymousId = identity.anonymousId,
@@ -120,15 +122,23 @@ internal class BeaconRuntime(
             val appContext = context.applicationContext
             val logger = LogcatLogger(config.logLevel)
 
+            // Anything that slips past the try/catch blocks below would otherwise reach
+            // the thread's uncaught-exception handler and crash the host app.
+            val crashGuard = CoroutineExceptionHandler { _, e -> logger.error("Unexpected error in Beacon", e) }
+
             // One thread for writes keeps events in the order they were tracked.
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1) + crashGuard)
 
             val uploader = config.uploader ?: HttpEventUploader(
                 endpoint = URL(requireNotNull(config.endpoint)),
                 headers = config.headers,
-                contextJson = DeviceContext.toJson(appContext),
+                // Built on first upload, off the main thread: getPackageInfo() is an IPC
+                // call and initialize() usually runs in Application.onCreate.
+                contextJson = lazy { DeviceContext.toJson(appContext) },
                 gzip = config.gzip,
             )
+
+            val identity = IdentityStore(appContext)
 
             val pipeline = EventPipeline(
                 store = SqliteEventStore(appContext),
@@ -139,9 +149,9 @@ internal class BeaconRuntime(
                 maxQueueSize = config.maxQueueSize,
                 scope = scope,
                 logger = logger,
+                isEnabled = { !identity.optedOut },
             )
 
-            val identity = IdentityStore(appContext)
             val runtime = BeaconRuntime(pipeline, identity, config, scope, logger)
 
             // Lifecycle observers must be added on the main thread.

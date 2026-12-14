@@ -23,7 +23,7 @@ import java.util.zip.GZIPOutputStream
 internal class HttpEventUploader(
     private val endpoint: URL,
     private val headers: Map<String, String>,
-    private val contextJson: String,
+    private val contextJson: Lazy<String>,
     private val gzip: Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : EventUploader {
@@ -55,7 +55,7 @@ internal class HttpEventUploader(
     // concatenation instead of parsing every event back into a JSON tree.
     private fun buildBody(events: List<QueuedEvent>): String = buildString {
         append("{\"sentAt\":").append(clock())
-        append(",\"context\":").append(contextJson)
+        append(",\"context\":").append(contextJson.value)
         append(",\"batch\":[")
         events.forEachIndexed { index, event ->
             if (index > 0) append(',')

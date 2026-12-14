@@ -78,6 +78,8 @@ Beacon.isOptedOut()
 
 `reset()` doesn't change the opt-out choice.
 
+Beacon's manifest adds the `INTERNET` and `ACCESS_NETWORK_STATE` permissions, so you don't need to declare them.
+
 Every method is non-blocking and safe to call from any thread. It works from Java too (`Beacon.track("x")`).
 
 ## How it works
@@ -100,8 +102,10 @@ track() ──► validate ──► serialise ──► SQLite queue
 - **No double sends.** Uploads are serialised with a mutex and run as *unique* work, so a manual flush and a scheduled one can't send the same batch twice. Each event has a UUID the server can use to drop duplicates if a response is lost.
 - **Poison events.** When the server refuses a batch with a 4xx, Beacon splits it in half and resends each half until it finds the event(s) being refused. Only those are dropped, so one bad event can't block the queue or take the good events in its batch down with it.
 - **Auth errors keep events.** 401 and 403 are retried rather than dropped: a wrong or expired API key is a config problem, and the events go out once it's fixed.
+- **Opt-out is airtight.** The opt-out flag is checked again on the write thread, so an event tracked on one thread while `optOut()` runs on another is never stored or sent.
+- **Never crashes the app.** Storage and scheduling errors (a full disk, a locked database, WorkManager not initialised) are logged and swallowed rather than thrown on your threads.
 - **Snapshots.** Properties are serialised when you call `track()`, so changing a list or map you passed in afterwards doesn't change the event.
-- **Limits.** Events are ignored (with a warning in Logcat) if the name is blank or over 128 characters, there are more than 100 properties, properties are nested more than 10 levels deep (maps, lists and arrays inside each other, including a list or map that contains itself), or the serialised event is over 32 KB. `NaN` and infinite numbers are sent as `null`.
+- **Limits.** Events are ignored (with a warning in Logcat) if the name is blank or over 128 characters, there are more than 100 properties, properties are nested more than 10 levels deep (maps, lists and arrays inside each other, including a list or map that contains itself), or the serialised event is over 32 KB. `NaN` and infinite numbers are sent as `null`. `Date` and `Calendar` values are sent as ISO-8601 strings in UTC (`2024-11-28T13:20:00.123Z`).
 - **Bounded storage.** Once `maxQueueSize` is reached, the oldest events are dropped.
 - **When it flushes:** when a full batch is queued, every `flushInterval` while the app is in the foreground, when the app goes to the background, and on the next launch for anything left over.
 

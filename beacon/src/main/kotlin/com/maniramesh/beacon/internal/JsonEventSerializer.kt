@@ -3,6 +3,11 @@ package com.maniramesh.beacon.internal
 import com.maniramesh.beacon.internal.pipeline.EventSerializer
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 internal class JsonEventSerializer : EventSerializer {
 
@@ -34,6 +39,11 @@ internal class JsonEventSerializer : EventSerializer {
         is Number -> value.toDouble().let { if (it.isFinite()) it else JSONObject.NULL }
         is Char -> value.toString()
         is Enum<*> -> value.name
+        // Date.toString() is locale- and timezone-dependent ("Mon Dec 14 07:44:00 IST 2026"),
+        // which a backend can't parse reliably. java.time types need no case: their
+        // toString() is already ISO-8601.
+        is Date -> isoUtc(value.time)
+        is Calendar -> isoUtc(value.timeInMillis)
         is Map<*, *> -> JSONObject().apply {
             checkDepth(depth)
             value.forEach { (key, nested) -> put(key.toString(), toJson(nested, depth + 1)) }
@@ -46,10 +56,16 @@ internal class JsonEventSerializer : EventSerializer {
             checkDepth(depth)
             value.forEach { put(toJson(it, depth + 1)) }
         }
+        // Every primitive array is listed: one that fell through to toString()
+        // would be sent as something like "[F@1b6d3586".
         is IntArray -> JSONArray().apply { value.forEach { put(it) } }
         is LongArray -> JSONArray().apply { value.forEach { put(it) } }
+        is ShortArray -> JSONArray().apply { value.forEach { put(it.toInt()) } }
+        is ByteArray -> JSONArray().apply { value.forEach { put(it.toInt()) } }
         is DoubleArray -> JSONArray().apply { value.forEach { put(toJson(it, depth + 1)) } }
+        is FloatArray -> JSONArray().apply { value.forEach { put(toJson(it, depth + 1)) } }
         is BooleanArray -> JSONArray().apply { value.forEach { put(it) } }
+        is CharArray -> JSONArray().apply { value.forEach { put(it.toString()) } }
         else -> value.toString()
     }
 
@@ -59,6 +75,13 @@ internal class JsonEventSerializer : EventSerializer {
             "properties are nested more than $MAX_DEPTH levels deep (or a list or map contains itself)"
         }
     }
+
+    // SimpleDateFormat isn't thread-safe, so each call gets its own.
+    // (java.time would need API 26 or core library desugaring; minSdk is 21.)
+    private fun isoUtc(epochMillis: Long): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+            .format(Date(epochMillis))
 
     internal companion object {
         const val MAX_DEPTH = 10
